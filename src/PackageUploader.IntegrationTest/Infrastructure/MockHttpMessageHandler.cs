@@ -44,6 +44,24 @@ internal sealed class MockHttpMessageHandler : HttpMessageHandler
             Content = new StringContent(json, Encoding.UTF8, "application/json"),
         });
 
+    /// <summary>
+    /// Returns an empty-body <c>404 Not Found</c> for the first <paramref name="notFoundCount"/> matching
+    /// requests, then <paramref name="json"/>. Pass <see cref="int.MaxValue"/> for a persistent 404.
+    /// </summary>
+    public MockHttpMessageHandler WhenNotFoundThenJson(HttpMethod method, string pathContains, int notFoundCount,
+        string json, HttpStatusCode status = HttpStatusCode.OK)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(notFoundCount);
+        int calls = 0;
+        return When(method, pathContains, _ =>
+            Interlocked.Increment(ref calls) <= notFoundCount
+                ? new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new ByteArrayContent([]) }
+                : new HttpResponseMessage(status)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                });
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {

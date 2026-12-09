@@ -11,6 +11,7 @@ using PackageUploader.Application.Extensions;
 using PackageUploader.Application.Operations;
 using PackageUploader.ClientApi;
 using PackageUploader.ClientApi.Client.Ingestion.TokenProvider;
+using PackageUploader.ClientApi.Client.Xfus.Uploader;
 using System.CommandLine;
 
 namespace PackageUploader.IntegrationTest.Infrastructure;
@@ -30,16 +31,23 @@ internal sealed class PackageUploaderTestHost : IDisposable
     public PackageUploaderTestHost(
         Action<MockHttpMessageHandler>? configureIngestion = null,
         string ingestionBaseAddress = "https://ingestion.test.local/",
-        ParseResult? parseResult = null)
+        ParseResult? parseResult = null,
+        IReadOnlyDictionary<string, string?>? configuration = null,
+        IXfusUploader? xfusUploader = null)
     {
         IngestionHandler = new MockHttpMessageHandler();
         configureIngestion?.Invoke(IngestionHandler);
 
         var builder = parseResult?.CreateHostApplicationBuilder() ?? Host.CreateEmptyApplicationBuilder(null);
-        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        var settings = new Dictionary<string, string?>
             {
                 ["IngestionConfig:BaseAddress"] = ingestionBaseAddress,
-            });
+            };
+        foreach (var (key, value) in configuration ?? new Dictionary<string, string?>())
+        {
+            settings[key] = value;
+        }
+        builder.Configuration.AddInMemoryCollection(settings);
 
         var services = builder.Services;
         if (parseResult is null)
@@ -50,6 +58,12 @@ internal sealed class PackageUploaderTestHost : IDisposable
 
         services.RemoveAll<IAccessTokenProvider>();
         services.AddScoped<IAccessTokenProvider, FakeAccessTokenProvider>();
+
+        if (xfusUploader is not null)
+        {
+            services.RemoveAll<IXfusUploader>();
+            services.AddSingleton(xfusUploader);
+        }
 
         services.AddHttpClient(IngestionHttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => IngestionHandler);
