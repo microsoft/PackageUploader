@@ -19,8 +19,8 @@ namespace PackageUploader.IntegrationTest;
 /// Partner Center ingestion that are transient or follow an operation that actually succeeded.
 /// <para>
 /// <c>Transient404_*</c> tests assert the desired behavior (the operation succeeds after one transient 404)
-/// and are expected to FAIL until the client retries 404s. <c>Persistent404_*</c> tests guard that a 404
-/// that never clears still fails, and should pass both before and after a fix.
+/// and failed before the Ingestion retry policy handled 404s. <c>Persistent404_*</c> tests guard that a 404
+/// that never clears still fails after a bounded number of retries (404 is never treated as success).
 /// </para>
 /// Run with: <c>dotnet test --project src/PackageUploader.IntegrationTest -- --filter "TestCategory=Transient404Repro"</c>
 /// </summary>
@@ -46,10 +46,14 @@ public sealed class Transient404ReproTest : IntegrationTestBase
     private const string PublishedSubmissionJson =
         $$$"""{"id":"{{{SubmissionId}}}","state":"Published","pendingUpdateInfo":{"status":"Completed"}}""";
 
-    // Keep any future 404 retry fast if it reuses the Ingestion Polly backoff settings.
+    private const int IngestionRetryCount = 2;
+    private const int ExpectedAttemptsForPersistent404 = IngestionRetryCount + 1;
+
+    // 404 retries reuse the Ingestion Polly backoff settings; keep them fast and bounded for the tests.
     private static readonly Dictionary<string, string?> FastRetryConfiguration = new()
     {
         ["IngestionConfig:MedianFirstRetryDelayMs"] = "1",
+        ["IngestionConfig:RetryCount"] = "2",
     };
 
     public TestContext TestContext { get; set; } = null!;
@@ -75,7 +79,7 @@ public sealed class Transient404ReproTest : IntegrationTestBase
             host.Service.GetProductByProductIdAsync(ProductId, TestContext.CancellationToken));
 
         Assert.AreEqual(HttpStatusCode.NotFound, (exception.InnerException as HttpRequestException)?.StatusCode);
-        Assert.IsGreaterThanOrEqualTo(1, CountRequests(host, HttpMethod.Get, ProductPath));
+        Assert.AreEqual(ExpectedAttemptsForPersistent404, CountRequests(host, HttpMethod.Get, ProductPath));
     }
 
     // Failure point 1 (Pearl Abyss): GET packages/{id} while waiting for processing returns 404.
@@ -101,7 +105,7 @@ public sealed class Transient404ReproTest : IntegrationTestBase
             UploadAsync(host, packageFile.Path, gameAssets: null));
 
         Assert.AreEqual(HttpStatusCode.NotFound, exception.StatusCode);
-        Assert.IsGreaterThanOrEqualTo(1, CountRequests(host, HttpMethod.Get, PackagePath));
+        Assert.AreEqual(ExpectedAttemptsForPersistent404, CountRequests(host, HttpMethod.Get, PackagePath));
     }
 
     // Failure point 2 (Activision): PUT packageAssets/{id}/commit returns 404 after the XFUS upload completed.
@@ -129,7 +133,7 @@ public sealed class Transient404ReproTest : IntegrationTestBase
             UploadAsync(host, packageFile.Path, new GameAssets { SubValFilePath = assetFile.Path }));
 
         Assert.AreEqual(HttpStatusCode.NotFound, exception.StatusCode);
-        Assert.IsGreaterThanOrEqualTo(1, CountRequests(host, HttpMethod.Put, CommitPath));
+        Assert.AreEqual(ExpectedAttemptsForPersistent404, CountRequests(host, HttpMethod.Put, CommitPath));
     }
 
     // Failure point 3 (Crimson Desert): submission POST returns 201, then the status GET returns 404.
@@ -154,7 +158,7 @@ public sealed class Transient404ReproTest : IntegrationTestBase
 
         Assert.AreEqual(HttpStatusCode.NotFound, exception.StatusCode);
         Assert.AreEqual(1, CountRequests(host, HttpMethod.Post, $"/products/{ProductId}/submissions"));
-        Assert.IsGreaterThanOrEqualTo(1, CountRequests(host, HttpMethod.Get, SubmissionPath));
+        Assert.AreEqual(ExpectedAttemptsForPersistent404, CountRequests(host, HttpMethod.Get, SubmissionPath));
     }
 
     private const string ProductJson = $$"""{"id":"{{ProductId}}"}""";
