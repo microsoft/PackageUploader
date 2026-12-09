@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using Microsoft.Extensions.DependencyInjection;
@@ -40,9 +40,10 @@ internal static class IngestionExtensions
                 var delay = Backoff.DecorrelatedJitterBackoffV2(TimeSpan.FromMilliseconds(ingestionConfig.MedianFirstRetryDelayMs), ingestionConfig.RetryCount);
                 // Partner Center ingestion can return transient 404s (e.g. eventual consistency right after a
                 // resource is created/updated). Retry them with bounded backoff; persistent 404s still surface
-                // to the caller once retries are exhausted.
+                // to the caller once retries are exhausted. POSTs create resources, so a 404 that follows a
+                // server-side success must not resend them (duplicate package/asset/submission).
                 return HttpPolicyExtensions.HandleTransientHttpError()
-                    .OrResult(response => response.StatusCode is HttpStatusCode.NotFound)
+                    .OrResult(response => response.StatusCode is HttpStatusCode.NotFound && response.RequestMessage?.Method != HttpMethod.Post)
                     .Or<TimeoutRejectedException>()
                     .WaitAndRetryAsync(delay, (result, timeSpan, retryAttempt, _) =>
                     {

@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PackageUploader.ClientApi.Client.Ingestion.Exceptions;
 using PackageUploader.ClientApi.Client.Ingestion.Models;
@@ -9,6 +10,7 @@ using PackageUploader.ClientApi.Client.Xfus.Uploader;
 using PackageUploader.ClientApi.Models;
 using PackageUploader.IntegrationTest.Fixtures;
 using PackageUploader.IntegrationTest.Infrastructure;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 
@@ -161,9 +163,50 @@ public sealed class Transient404ReproTest : IntegrationTestBase
         Assert.AreEqual(ExpectedAttemptsForPersistent404, CountRequests(host, HttpMethod.Get, SubmissionPath));
     }
 
+    // POSTs create resources; a 404 that follows a server-side success must not resend them (no duplicates).
+    [TestMethod]
+    public async Task NotFound_CreateSubmissionPost_IsNotRetried()
+    {
+        using var host = CreateReproHost(mock => mock.WhenNotFoundThenJson(HttpMethod.Post, $"/products/{ProductId}/submissions", 1,
+            $$$"""{"id":"{{{SubmissionId}}}","state":"InProgress"}""", HttpStatusCode.Created));
+
+        var exception = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => PublishAsync(host));
+
+        Assert.AreEqual(HttpStatusCode.NotFound, exception.StatusCode);
+        Assert.AreEqual(1, CountRequests(host, HttpMethod.Post, $"/products/{ProductId}/submissions"));
+    }
+
+    [TestMethod]
+    public async Task Transient404_Retry_LogsWarningWithServerRequestId()
+    {
+        const string serverRequestId = "server-request-id-404";
+        var logs = new CapturingLoggerProvider();
+        var calls = 0;
+        using var host = CreateReproHost(mock => mock.When(HttpMethod.Get, SubmissionPath, _ =>
+            {
+                if (Interlocked.Increment(ref calls) > 1)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(PublishedSubmissionJson, System.Text.Encoding.UTF8, "application/json"),
+                    };
+                }
+                var notFound = new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new ByteArrayContent([]) };
+                notFound.Headers.Add("Request-ID", serverRequestId);
+                return notFound;
+            }), logs);
+
+        await PublishAsync(host);
+
+        var warning = logs.Entries.Single(e => e.Level == LogLevel.Warning && e.Message.Contains("404 Not Found"));
+        StringAssert.Contains(warning.Message, serverRequestId);
+        StringAssert.Contains(warning.Message, SubmissionPath);
+        StringAssert.Contains(warning.Message, $"Attempt 1/{IngestionRetryCount}");
+    }
+
     private const string ProductJson = $$"""{"id":"{{ProductId}}"}""";
 
-    private static PackageUploaderTestHost CreateReproHost(Action<MockHttpMessageHandler> configureFailure) =>
+    private static PackageUploaderTestHost CreateReproHost(Action<MockHttpMessageHandler> configureFailure, ILoggerProvider? loggerProvider = null) =>
         new(mock =>
             {
                 // The scripted failure is registered first so it wins over the default responder for the same route.
@@ -171,7 +214,8 @@ public sealed class Transient404ReproTest : IntegrationTestBase
                 RegisterDefaultResponders(mock);
             },
             configuration: FastRetryConfiguration,
-            xfusUploader: new NoOpXfusUploader());
+            xfusUploader: new NoOpXfusUploader(),
+            loggerProvider: loggerProvider);
 
     // The mock matches the first responder whose path is contained in the request, so more specific routes come first.
     private static void RegisterDefaultResponders(MockHttpMessageHandler mock) => mock
@@ -222,5 +266,19 @@ public sealed class Transient404ReproTest : IntegrationTestBase
     {
         public Task UploadFileToXfusAsync(FileInfo uploadFile, XfusUploadInfo xfusUploadInfo, bool deltaUpload,
             IProgress<ulong> bytesProgress, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private sealed class CapturingLoggerProvider : ILoggerProvider, ILogger
+    {
+        private readonly ConcurrentQueue<(LogLevel Level, string Message)> _entries = new();
+
+        public IReadOnlyCollection<(LogLevel Level, string Message)> Entries => _entries;
+
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Information;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            _entries.Enqueue((logLevel, formatter(state, exception)));
+        public void Dispose() { }
     }
 }

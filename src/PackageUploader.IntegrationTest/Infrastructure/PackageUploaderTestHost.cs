@@ -33,7 +33,8 @@ internal sealed class PackageUploaderTestHost : IDisposable
         string ingestionBaseAddress = "https://ingestion.test.local/",
         ParseResult? parseResult = null,
         IReadOnlyDictionary<string, string?>? configuration = null,
-        IXfusUploader? xfusUploader = null)
+        IXfusUploader? xfusUploader = null,
+        ILoggerProvider? loggerProvider = null)
     {
         IngestionHandler = new MockHttpMessageHandler();
         configureIngestion?.Invoke(IngestionHandler);
@@ -52,7 +53,7 @@ internal sealed class PackageUploaderTestHost : IDisposable
         var services = builder.Services;
         if (parseResult is null)
         {
-            services.AddLogging(logging => logging.AddProvider(NullLoggerProvider.Instance));
+            services.AddLogging(logging => logging.AddProvider(loggerProvider ?? NullLoggerProvider.Instance));
             services.AddPackageUploaderService(IngestionExtensions.AuthenticationMethod.Default);
         }
 
